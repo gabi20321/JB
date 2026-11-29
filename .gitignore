@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.vscode/
+venv/
+.venv/
+.env
+debug/
+images/
+Curse_test.xlsx
+*.xlsx.lock
+~$*.xlsx
+.DS_Store
+Thumbs.db
