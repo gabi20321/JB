@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from config import (MIN_SHARPNESS, MIN_PLATE_SHARPNESS, MIN_BRIGHTNESS, MAX_BRIGHTNESS, MIN_CONTRAST,
+from .config import (MIN_SHARPNESS, MIN_PLATE_SHARPNESS, MIN_BRIGHTNESS, MAX_BRIGHTNESS, MIN_CONTRAST,
                     MIN_PLATE_WIDTH_PX, PLATE_RATIO_RANGE,
                     OCR_ALLOWLIST, OCR_DECODER, OCR_LANGS, OCR_GPU, OCR_DOUBLE_READ, OCR_MERGE_WIDTH,
                     DETECT_MAG_RATIO, DETECT_TEXT_THRESHOLD, DETECT_LOW_TEXT,
@@ -13,6 +13,7 @@ from config import (MIN_SHARPNESS, MIN_PLATE_SHARPNESS, MIN_BRIGHTNESS, MAX_BRIG
                     GLOBAL_WIDTH_RANGE, GLOBAL_MAX, REGION_RATIO_RANGE, REGION_WIDTH_RANGE,
                     TIGHT_RATIO_RANGE, REFINE_MIN_TEXT, REFINE_PER_REGION, MAX_REGIONS, MAX_CROPS,
                     WORK_WIDTH, CROP_HEIGHT, CROP_PAD_X, CROP_PAD_Y, WHITE_PAD_X, WHITE_PAD_Y)
+from .plate import consensus
 
 
 @dataclass
@@ -334,7 +335,6 @@ def _read(reader, image):
 
 
 def read_text(img) -> list:
-    from plate import consensus
     reader = _get_reader()
     candidates = []
     for box in plate_regions(img):

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from config import (MAX_CORRECTIONS, PLATE_PATTERNS, TEMP_PATTERNS,
+from .config import (MAX_CORRECTIONS, PLATE_PATTERNS, TEMP_PATTERNS,
                     COUNTIES, FORBIDDEN_LETTERS, FORBIDDEN_FIRST_LETTER, SIMILARITY_COST,
                     POSITION_MIN_SIMILARITY,
                     MIN_SUPPORT, INDEL_COST,

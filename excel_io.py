@@ -378,6 +378,22 @@ def fill_eta_margins(path, trip_id):
         return len(rows)
 
 
+def set_departure_time(path, trip_id, departure_time):
+    if departure_time is not None and not isinstance(departure_time, datetime):
+        raise ValueError("departure_time trebuie să fie un obiect datetime sau None.")
+    with edit_workbook(path) as workbook:
+        if "Curse" not in workbook.sheetnames:
+            raise ValueError("Lipsește foaia Curse.")
+        ws = workbook["Curse"]
+        pos = columns(ws, ("trip_id", "departure_time"))
+        for row_idx in range(2, ws.max_row + 1):
+            val = ws.cell(row_idx, pos["trip_id"] + 1).value
+            if val is not None and str(val).strip() == str(trip_id).strip():
+                ws.cell(row_idx, pos["departure_time"] + 1).value = departure_time
+                return
+        raise ValueError(f"Nu am găsit cursa {trip_id} în foaia Curse.")
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(
         description="Regenerează opririle unei curse sau confirmă o sosire."
