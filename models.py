@@ -18,7 +18,6 @@ class Oprire:
     actual_arrival: datetime | None = None
     status: str = "pending"
     updated_at: datetime | None = None
-    error_margin: float | None = None
 
 
 @dataclass
@@ -28,9 +27,3 @@ class Cursa:
     origin: Locatie
     departure_time: datetime | None = None
     opriri: list[Oprire] = field(default_factory=list)
-
-    def urmatoarea_oprire(self) -> Oprire | None:
-        return next(
-            (oprire for oprire in self.opriri if oprire.status == "pending"),
-            None,
-        )

@@ -6,6 +6,7 @@ from re import fullmatch
 from tempfile import NamedTemporaryFile
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 
 from eta import calculate_etas
 from models import Cursa, Locatie, Oprire
@@ -13,11 +14,28 @@ from osrm import osrm_travel_minutes
 
 
 ETA_MARGIN_RATE = 0.15
+DATETIME_FORMAT = "yyyy-mm-dd hh:mm"
+DATETIME_WIDTH = 18
 
 STOP_FIELDS = (
     "trip_id", "stop_index", "location", "eta",
     "actual_arrival", "status", "updated_at",
 )
+
+
+# --- Infrastructură: salvare sigură și formatare ----------------------------------------
+
+
+def format_datetimes(workbook):
+    """Ore lizibile în Excel: format fix și coloane destul de late, altfel Excel afișează #####."""
+    for sheet in workbook.worksheets:
+        for column in sheet.iter_cols(min_row=2):
+            cells = [c for c in column if isinstance(c.value, datetime)]
+            for cell in cells:
+                cell.number_format = DATETIME_FORMAT
+            if cells:
+                dim = sheet.column_dimensions[get_column_letter(cells[0].column)]
+                dim.width = max(dim.width or 0, DATETIME_WIDTH)
 
 
 @contextmanager
@@ -34,6 +52,7 @@ def edit_workbook(path):
         workbook = load_workbook(path)
         try:
             yield workbook
+            format_datetimes(workbook)
 
             with NamedTemporaryFile(suffix=".xlsx", dir=path.parent, delete=False) as file:
                 temp_path = Path(file.name)
@@ -49,6 +68,9 @@ def edit_workbook(path):
         lock.unlink()
 
 
+# --- Coloane și celule ------------------------------------------------------------------
+
+
 def columns(sheet, required):
     headers = next(sheet.values, ())
     positions = {name: index for index, name in enumerate(headers) if name}
@@ -62,6 +84,35 @@ def columns(sheet, required):
         raise ValueError(f"În {sheet.title} lipsesc coloanele: {', '.join(sorted(missing))}")
 
     return positions
+
+
+def optional_column(sheet, positions, name):
+    """Coloană opțională: o adaugă la final dacă lipsește (fișierele mai vechi nu o au)."""
+    if name not in positions:
+        index = sheet.max_column
+        sheet.cell(row=1, column=index + 1, value=name)
+        positions[name] = index
+    return positions[name]
+
+
+def margin_column(stops, positions):
+    return optional_column(stops, positions, "error_margin")
+
+
+def write_eta_margin(stops, row_number, column_index, eta, reference_time):
+    if not isinstance(eta, datetime) or not isinstance(reference_time, datetime):
+        raise ValueError("Marja ETA necesită o dată de referință și un ETA valid.")
+
+    remaining_minutes = (eta - reference_time).total_seconds() / 60
+    if remaining_minutes < 0:
+        raise ValueError("ETA-ul nu poate preceda ora de referință pentru marjă.")
+
+    cell = stops.cell(row_number, column_index + 1)
+    cell.value = round(remaining_minutes * ETA_MARGIN_RATE, 2)
+    cell.number_format = "0.00"
+
+
+# --- Citire -----------------------------------------------------------------------------
 
 
 def load_locations(sheet):
@@ -106,28 +157,6 @@ def trip_data(workbook, trip_id):
         raise ValueError(f"Pentru trip_id={trip_id} am găsit {len(matches)} curse.")
 
     return {name: matches[0][index] for name, index in positions.items()}
-
-
-def margin_column(stops, positions):
-    if "error_margin" not in positions:
-        index = stops.max_column
-        stops.cell(row=1, column=index + 1, value="error_margin")
-        positions["error_margin"] = index
-
-    return positions["error_margin"]
-
-
-def write_eta_margin(stops, row_number, column_index, eta, reference_time):
-    if not isinstance(eta, datetime) or not isinstance(reference_time, datetime):
-        raise ValueError("Marja ETA necesită o dată de referință și un ETA valid.")
-
-    remaining_minutes = (eta - reference_time).total_seconds() / 60
-    if remaining_minutes < 0:
-        raise ValueError("ETA-ul nu poate preceda ora de referință pentru marjă.")
-
-    cell = stops.cell(row_number, column_index + 1)
-    cell.value = round(remaining_minutes * ETA_MARGIN_RATE, 2)
-    cell.number_format = "0.00"
 
 
 def load_trip(workbook, trip_id):
@@ -186,38 +215,39 @@ def stored_stop_rows(stops, positions, trip_id):
     return rows
 
 
-def read_trip(path, trip_id):
-    """Citește cursa, locațiile și starea salvată a opririlor."""
-    workbook = load_workbook(path, read_only=True, data_only=True)
+# --- Scriere: evenimentele cursei -------------------------------------------------------
 
-    try:
-        trip, _ = load_trip(workbook, trip_id)
-        if "Opriri" not in workbook.sheetnames:
-            return trip
 
-        stops = workbook["Opriri"]
-        positions = columns(stops, STOP_FIELDS)
-        rows = stored_stop_rows(stops, positions, trip_id)
+def record_depot_arrival(path, trip_id, arrival):
+    """Intrarea camionului în depozitul de plecare (coloana depot_arrival din Curse)."""
+    with edit_workbook(path) as workbook:
+        if "Curse" not in workbook.sheetnames:
+            raise ValueError("Lipsește foaia Curse.")
+        ws = workbook["Curse"]
+        pos = columns(ws, ("trip_id",))
+        column = optional_column(ws, pos, "depot_arrival") + 1
+        for row_idx in range(2, ws.max_row + 1):
+            val = ws.cell(row_idx, pos["trip_id"] + 1).value
+            if val is not None and str(val).strip() == str(trip_id).strip():
+                ws.cell(row_idx, column).value = arrival
+                return
+        raise ValueError(f"Nu am găsit cursa {trip_id} în foaia Curse.")
 
-        for index, row in rows.items():
-            if index > len(trip.opriri):
-                raise ValueError(f"Oprirea {index} nu mai există în cursa {trip_id}.")
 
-            stop = trip.opriri[index - 1]
-            if row[positions["location"]].value != stop.location.location:
-                raise ValueError(f"Locația opririi {index} diferă de cea din cursa {trip_id}.")
-
-            stop.eta = row[positions["eta"]].value
-            stop.actual_arrival = row[positions["actual_arrival"]].value
-            stop.status = row[positions["status"]].value or "pending"
-            stop.updated_at = row[positions["updated_at"]].value
-
-            if "error_margin" in positions:
-                stop.error_margin = row[positions["error_margin"]].value
-
-        return trip
-    finally:
-        workbook.close()
+def set_departure_time(path, trip_id, departure_time):
+    if departure_time is not None and not isinstance(departure_time, datetime):
+        raise ValueError("departure_time trebuie să fie un obiect datetime sau None.")
+    with edit_workbook(path) as workbook:
+        if "Curse" not in workbook.sheetnames:
+            raise ValueError("Lipsește foaia Curse.")
+        ws = workbook["Curse"]
+        pos = columns(ws, ("trip_id", "departure_time"))
+        for row_idx in range(2, ws.max_row + 1):
+            val = ws.cell(row_idx, pos["trip_id"] + 1).value
+            if val is not None and str(val).strip() == str(trip_id).strip():
+                ws.cell(row_idx, pos["departure_time"] + 1).value = departure_time
+                return
+        raise ValueError(f"Nu am găsit cursa {trip_id} în foaia Curse.")
 
 
 def initialize_trip(path, trip_id, travel_minutes=None):
@@ -284,6 +314,10 @@ def initialize_trip(path, trip_id, travel_minutes=None):
 
 
 def confirm_arrival(path, trip_id, stop_index, actual_arrival, travel_minutes=None):
+    """Sosirea doar se înregistrează; ETA-urile următoare se recalculează abia la ieșire (confirm_exit).
+
+    travel_minutes rămâne în semnătură pentru apelurile existente din controller.
+    """
     if not isinstance(actual_arrival, datetime) or actual_arrival.tzinfo is not None:
         raise ValueError("Introdu data și ora locală a sosirii, fără fus orar.")
 
@@ -318,35 +352,70 @@ def confirm_arrival(path, trip_id, stop_index, actual_arrival, travel_minutes=No
         if status != "pending" or any(row[positions["status"]].value != "pending" for row in later):
             raise ValueError(f"Status inconsistent pentru opririle cursei {trip_id}.")
 
-        location = current[positions["location"]].value
-        remaining = "".join(row[positions["location"]].value for row in later)
-
-        if travel_minutes is None and remaining:
-            if "Locatii" not in workbook.sheetnames:
-                raise ValueError("Lipsește foaia Locatii.")
-
-            locations = load_locations(workbook["Locatii"])
-            travel_minutes = osrm_travel_minutes(locations, location, remaining)
-
-        schedule = calculate_etas(
-            location, actual_arrival, remaining, travel_minutes,
-            first_stop_index=stop_index + 1,
-        )
-
-        updated_at = datetime.now()
         current[positions["actual_arrival"]].value = actual_arrival
         current[positions["status"]].value = "arrived"
-        current[positions["updated_at"]].value = updated_at
+        current[positions["updated_at"]].value = datetime.now()
+        return []
 
-        if schedule:
-            margin_index = margin_column(stops, positions)
-            for index, _, eta in schedule:
-                eta_cell = trip_rows[index][positions["eta"]]
-                eta_cell.value = eta
-                trip_rows[index][positions["updated_at"]].value = updated_at
-                write_eta_margin(stops, eta_cell.row, margin_index, eta, actual_arrival)
 
-        return schedule
+def confirm_exit(path, trip_id, stop_index, departure, travel_minutes=None):
+    """Ieșirea de la o oprire: recalculează ETA-urile opririlor următoare pornind de la ora ieșirii."""
+    if not isinstance(departure, datetime) or departure.tzinfo is not None:
+        raise ValueError("Introdu data și ora locală a ieșirii, fără fus orar.")
+
+    with edit_workbook(path) as workbook:
+        if "Opriri" not in workbook.sheetnames:
+            raise ValueError("Lipsește foaia Opriri.")
+
+        stops = workbook["Opriri"]
+        positions = columns(stops, STOP_FIELDS)
+        trip_rows = stored_stop_rows(stops, positions, trip_id)
+
+        current = trip_rows.get(stop_index)
+        if current is None or current[positions["status"]].value != "arrived":
+            raise ValueError(f"Oprirea {stop_index} a cursei {trip_id} nu are sosirea confirmată.")
+        arrival = current[positions["actual_arrival"]].value
+        if isinstance(arrival, datetime) and departure < arrival:
+            raise ValueError("Ora ieșirii nu poate fi înaintea orei de sosire.")
+        later = range(stop_index + 1, len(trip_rows) + 1)
+        if any(trip_rows[index][positions["status"]].value != "pending" for index in later):
+            raise ValueError(f"Status inconsistent pentru opririle cursei {trip_id}.")
+        departed = stops.cell(current[0].row, optional_column(stops, positions, "actual_departure") + 1)
+        if departed.value is not None:
+            raise ValueError(f"Ieșirea de la oprirea {stop_index} a fost deja înregistrată.")
+        departed.value = departure
+
+        return reschedule_after(workbook, stops, positions, trip_rows, stop_index, departure, travel_minutes)
+
+
+def reschedule_after(workbook, stops, positions, trip_rows, stop_index, start_time, travel_minutes=None):
+    """Recalculează ETA-urile și marjele opririlor de după stop_index, plecând de acolo la start_time."""
+    later = [trip_rows[index] for index in range(stop_index + 1, len(trip_rows) + 1)]
+    location = trip_rows[stop_index][positions["location"]].value
+    remaining = "".join(row[positions["location"]].value for row in later)
+
+    if travel_minutes is None and remaining:
+        if "Locatii" not in workbook.sheetnames:
+            raise ValueError("Lipsește foaia Locatii.")
+
+        locations = load_locations(workbook["Locatii"])
+        travel_minutes = osrm_travel_minutes(locations, location, remaining)
+
+    schedule = calculate_etas(
+        location, start_time, remaining, travel_minutes,
+        first_stop_index=stop_index + 1,
+    )
+
+    if schedule:
+        updated_at = datetime.now()
+        margin_index = margin_column(stops, positions)
+        for index, _, eta in schedule:
+            eta_cell = trip_rows[index][positions["eta"]]
+            eta_cell.value = eta
+            trip_rows[index][positions["updated_at"]].value = updated_at
+            write_eta_margin(stops, eta_cell.row, margin_index, eta, start_time)
+
+    return schedule
 
 
 def fill_eta_margins(path, trip_id):
@@ -376,22 +445,6 @@ def fill_eta_margins(path, trip_id):
                 reference_time = row[positions["actual_arrival"]].value
 
         return len(rows)
-
-
-def set_departure_time(path, trip_id, departure_time):
-    if departure_time is not None and not isinstance(departure_time, datetime):
-        raise ValueError("departure_time trebuie să fie un obiect datetime sau None.")
-    with edit_workbook(path) as workbook:
-        if "Curse" not in workbook.sheetnames:
-            raise ValueError("Lipsește foaia Curse.")
-        ws = workbook["Curse"]
-        pos = columns(ws, ("trip_id", "departure_time"))
-        for row_idx in range(2, ws.max_row + 1):
-            val = ws.cell(row_idx, pos["trip_id"] + 1).value
-            if val is not None and str(val).strip() == str(trip_id).strip():
-                ws.cell(row_idx, pos["departure_time"] + 1).value = departure_time
-                return
-        raise ValueError(f"Nu am găsit cursa {trip_id} în foaia Curse.")
 
 
 if __name__ == "__main__":
@@ -428,9 +481,7 @@ if __name__ == "__main__":
             schedule = confirm_arrival(
                 path, args.trip_id, args.arrive, arrival, travel_minutes
             )
-            print(f"Sosire confirmată pentru {args.trip_id}, oprirea {args.arrive}.")
-            if not schedule:
-                print("Ultima oprire a fost confirmată.")
+            print(f"Sosire confirmată pentru {args.trip_id}, oprirea {args.arrive}. ETA-urile se recalculează la ieșire.")
 
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

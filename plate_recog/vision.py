@@ -1,3 +1,4 @@
+import threading
 from dataclasses import dataclass, field
 
 import cv2
@@ -32,11 +33,11 @@ class OcrCandidate:
     variant: str
 
 
-def _gray(img):
+def _gray(img): #  returneaza imaginea in grayscale, daca e color, altfel returneaza imaginea originala
     return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
 
 
-def _clahe(gray):
+def _clahe(gray): #aplica CLAHE pe imaginea grayscale pentru a imbunatati contrastul
     return cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
 
 
@@ -65,7 +66,7 @@ def _pad(box, shape, pad_x, pad_y):
     return max(x1 - px, 0), max(y1 - py, 0), min(x2 + px, shape[1]), min(y2 + py, shape[0])
 
 
-def _distinct(scored, limit, overlap=0.3):
+def _distinct(scored, limit, overlap=0.3): # returneaza o lista de casete distincte, ordonate dupa scor, eliminand casete care se suprapun prea mult
     chosen = []
     for s, b in sorted(scored, key=lambda it: it[0], reverse=True):
         if all(_iou(b, c) < overlap for _, c in chosen):
@@ -75,7 +76,7 @@ def _distinct(scored, limit, overlap=0.3):
     return chosen
 
 
-def _work(img):
+def _work(img): # returneaza imaginea redimensionata la WORK_WIDTH, pastrand raportul de aspect, si factorul de scalare
     scale = WORK_WIDTH / img.shape[1]
     if abs(scale - 1.0) < 0.01:
         return img, 1.0
@@ -83,7 +84,7 @@ def _work(img):
     return cv2.resize(img, None, fx=scale, fy=scale, interpolation=interp), scale
 
 
-def check_image(img) -> QualityReport:
+def check_image(img) -> QualityReport: #claritate(varianta Laplacianului), luminozitate, contrast
     g = _gray(_work(img)[0])
     r = QualityReport(float(cv2.Laplacian(g, cv2.CV_64F).var()), float(g.mean()), float(g.std()))
     if r.sharpness < MIN_SHARPNESS:
@@ -97,7 +98,7 @@ def check_image(img) -> QualityReport:
     return r
 
 
-def check_plate_crop(img, bbox) -> list:
+def check_plate_crop(img, bbox) -> list: #verifica zona placutei: mari, raport laturi, claritate
     small, scale = _work(img)
     x1, y1, x2, y2 = (int(round(v * scale)) for v in bbox)
     img = small
@@ -113,26 +114,26 @@ def check_plate_crop(img, bbox) -> list:
     return problems
 
 
-def dehaze(img):
+def dehaze(img): #readuce contrastul in ceata sau contraluminca
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
     l = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(l)
     return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
 
 
-def laplacian_sharpen(img):
+def laplacian_sharpen(img): #accentuarea marginilor folosind operatorul Laplacian
     g = _clahe(_gray(img))
     return cv2.convertScaleAbs(g.astype(np.int16) - cv2.Laplacian(g, cv2.CV_16S, ksize=3))
 
 
-def binarize(gray):
+def binarize(gray): #alb-negru cu threshold adaptiv, apoi morfologie pentru a elimina zgomotul
     b = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 10)
     if b.mean() < 127:
         b = 255 - b
     return cv2.morphologyEx(b, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
 
 
-def darken(img):
+def darken(img): #aplica CLAHE pe imaginea grayscale, apoi gamma corectia pentru a intuneca imaginea
     table = (np.linspace(0, 1, 256) ** 2.2 * 255).astype("uint8")
     return _clahe(cv2.LUT(_gray(img), table))
 
@@ -146,20 +147,20 @@ def variants(img) -> dict:
 N_VARIANTS = 5
 
 
-def _plate_like(box) -> bool:
+def _plate_like(box) -> bool: #verifica daca o caseta are dimensiuni si raport laturi compatibile cu un plate
     x1, y1, x2, y2 = box
     w, h = x2 - x1, y2 - y1
     return h > 0 and REGION_RATIO_RANGE[0] <= w / h <= REGION_RATIO_RANGE[1] \
         and REGION_WIDTH_RANGE[0] <= w <= REGION_WIDTH_RANGE[1]
 
 
-def _text_density(g) -> float:
+def _text_density(g) -> float: #fractia de pixeli inchisi pe fond deschis, cat text are zona
     k = max(3, (g.shape[0] // 2) | 1)
     bh = cv2.morphologyEx(g, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
     return float((bh > 25).mean())
 
 
-def _char_count(g) -> int:
+def _char_count(g) -> int: #numara caracterele dintr-o imagine binarizata
     h = g.shape[0]
     b = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
     stats = cv2.connectedComponentsWithStats(b)[2][1:]
@@ -171,7 +172,7 @@ def _char_count(g) -> int:
     return sum(1 for s in chars if abs(s[3] - median) <= 0.25 * median)
 
 
-def _plate_score(g) -> float:
+def _plate_score(g) -> float: #cate o zona seamana cu un plate: densitate text, numar caractere, dimensiune
     density = _text_density(g)
     if density < REFINE_MIN_TEXT:
         return 0.0
@@ -180,7 +181,7 @@ def _plate_score(g) -> float:
     return density * bonus * (g.shape[0] * g.shape[1]) ** 0.25
 
 
-def _contour_boxes(mask, ratio, min_w, min_h, min_fill, mode=cv2.RETR_LIST):
+def _contour_boxes(mask, ratio, min_w, min_h, min_fill, mode=cv2.RETR_LIST): #conturul casetelor care respecta proportia, marimea minima si gradul de umplere
     out = []
     contours, _ = cv2.findContours(mask, mode, cv2.CHAIN_APPROX_SIMPLE)
     for c in contours:
@@ -191,7 +192,7 @@ def _contour_boxes(mask, ratio, min_w, min_h, min_fill, mode=cv2.RETR_LIST):
     return out
 
 
-def white_regions(img) -> list:
+def white_regions(img) -> list: #pragul se adapteaza la poza
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     s, v = hsv[..., 1], hsv[..., 2]
     threshold = max(int(np.percentile(v, WHITE_VALUE_PERCENTILE)), WHITE_MIN_VALUE)
@@ -200,13 +201,13 @@ def white_regions(img) -> list:
     return _contour_boxes(mask, WHITE_RATIO_RANGE, 1, 6, WHITE_MIN_FILL, cv2.RETR_EXTERNAL)
 
 
-def easyocr_regions(img) -> list:
+def easyocr_regions(img) -> list: #detecteaza zonele cu text folosind EasyOCR
     horizontal, free = _get_reader().detect(img, min_size=8, mag_ratio=DETECT_MAG_RATIO,
                                             text_threshold=DETECT_TEXT_THRESHOLD, low_text=DETECT_LOW_TEXT)
     boxes = [(int(x1), int(y1), int(x2), int(y2)) for x1, x2, y1, y2 in horizontal[0]]
     boxes += [_box(poly) for poly in free[0]]
     merged = []
-    for b in sorted(boxes, key=lambda b: b[0]):
+    for b in sorted(boxes, key=lambda b: b[0]): #sortare dupa coordonata x a coltului stanga-sus
         for i, m in enumerate(merged):
             h = max(b[3] - b[1], m[3] - m[1])
             if abs((b[1] + b[3]) / 2 - (m[1] + m[3]) / 2) < 0.5 * h and b[0] - m[2] < 1.2 * h:
@@ -217,7 +218,7 @@ def easyocr_regions(img) -> list:
     return merged
 
 
-def global_regions(img) -> list:
+def global_regions(img) -> list: #detecteaza zonele cu text folosind threshold adaptiv si morfologie, apoi filtreaza dupa raport laturi si dimensiune
     g = cv2.GaussianBlur(_gray(img), (3, 3), 0)
     scored = []
     for block in GLOBAL_BLOCKS:
@@ -232,7 +233,7 @@ def global_regions(img) -> list:
     return _distinct(scored, GLOBAL_MAX)
 
 
-def _tight_candidates(g) -> list:
+def _tight_candidates(g) -> list: #returneaza casetele candidate pentru o zona de plate, folosind mai multe praguri si morfologie
     out = []
     masks = [cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1],
              cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 51, -5)]
@@ -260,7 +261,7 @@ def refine(img, box) -> list:
     return _distinct(scored, REFINE_PER_REGION)
 
 
-def plate_regions(img) -> list:
+def plate_regions(img) -> list: #readuse in coordonatele pozei originale
     small, scale = _work(img)
     boxes = _find_regions(small)
     if scale == 1.0:
@@ -270,7 +271,7 @@ def plate_regions(img) -> list:
             for x1, y1, x2, y2 in boxes]
 
 
-def _find_regions(img) -> list:
+def _find_regions(img) -> list: # combina zoneel albe, EasyOCR si global pentru a gasi zone candidate pentru placute
     white = [b for b in white_regions(img) if _plate_like(b)] if USE_WHITE_REGIONS else []
     other = easyocr_regions(img) if USE_EASYOCR_REGIONS else []
     other = sorted((b for b in other if _plate_like(b)), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
@@ -286,34 +287,40 @@ def _find_regions(img) -> list:
     for b in rough[:MAX_REGIONS]:
         tight = refine(img, b)
         scored += [(s, _pad(t, img.shape, WHITE_PAD_X, WHITE_PAD_Y)) for s, t in tight]
-        if not tight and b in white:
+        if not tight and b in white: #zona alba nerafinata-> se pastreaza cu scor 0 si marime originala, pentru a nu pierde o zona de interes
             scored.append((0.0, _pad(b, img.shape, CROP_PAD_X, CROP_PAD_Y)))
     return [b for _, b in _distinct(scored, MAX_CROPS)]
 
 
 _reader = None
+_reader_lock = threading.Lock()  # preincarcarea din GUI si prima scanare pot rula simultan
 
 
-def _get_reader():
+def _get_reader():# returneaza un obiect easyocr.Reader, initializat o singura data, cu suport GPU daca e disponibil
     global _reader
-    if _reader is None:
-        import easyocr
-        gpu = OCR_GPU
-        if gpu is None:
-            import torch
-            gpu = torch.cuda.is_available()
-        _reader = easyocr.Reader(OCR_LANGS, gpu=gpu)
+    with _reader_lock:
+        if _reader is None:
+            import easyocr
+            gpu = OCR_GPU
+            if gpu is None:
+                import torch
+                gpu = torch.cuda.is_available()
+            _reader = easyocr.Reader(OCR_LANGS, gpu=gpu)
     return _reader
 
 
-def _resize_crop(crop):
+def preload(): #preincarca easyocr.Reader intr-un thread separat, pentru a reduce timpul de asteptare la prima scanare
+    _get_reader()
+
+
+def _resize_crop(crop): #marime constanta ca textul sa aiba marime constanta pt OCR
     if crop.shape[0] == 0:
         return crop
     scale = CROP_HEIGHT / crop.shape[0]
     return cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
 
-def _line(results):
+def _line(results):# pastreaza randul principal, de la stanga la dreapta
     items = [(_box(p), t, float(c)) for p, t, c in results if t]
     if not items:
         return []
@@ -322,7 +329,7 @@ def _line(results):
     return [(t, c) for _, t, c in line]
 
 
-def _read(reader, image):
+def _read(reader, image): #citeste imaginea, daca nu detecteaza text recunoaste toata imaginea ca un singur rand
     results = reader.readtext(image, allowlist=OCR_ALLOWLIST, detail=1, decoder=OCR_DECODER,
                               text_threshold=DETECT_TEXT_THRESHOLD, low_text=DETECT_LOW_TEXT)
     if not results:
@@ -334,7 +341,7 @@ def _read(reader, image):
     return readings
 
 
-def read_text(img) -> list:
+def read_text(img) -> list: #returneaza lista de OcrCandidate pentru fiecare zona de plate detectata in imagine
     reader = _get_reader()
     candidates = []
     for box in plate_regions(img):
@@ -349,7 +356,7 @@ def read_text(img) -> list:
                 if not parts:
                     continue
                 text = "".join(t for t, _ in parts)
-                conf = min(c for _, c in parts)
+                conf = min(c for _, c in parts) #textul unit e la fel de sigur ca cel mai slab caracter
                 if len(parts) > 1:
                     candidates.append(OcrCandidate(text, conf, box, name))
                 texts.append((text, conf))
@@ -359,6 +366,6 @@ def read_text(img) -> list:
     return candidates
 
 
-def read_frames(images) -> list:
+def read_frames(images) -> list: #citeste toate pozele, 'variant' devine 'cadru:preprocesare', ca sa stie de unde vine
     return [OcrCandidate(c.text, c.confidence, c.bbox, f"{k}:{c.variant}")
             for k, img in enumerate(images) for c in read_text(img)]

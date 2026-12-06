@@ -16,7 +16,7 @@ def _rows(ws):
             yield dict(zip(header, row))
 
 
-def load_data(path=EXCEL_PATH) -> dict:
+def load_data(path=EXCEL_PATH) -> dict: # incarca in excel datele despre calatorii si opriri
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         trips = [{"trip_id": str(r["trip_id"]).strip(),
@@ -31,7 +31,8 @@ def load_data(path=EXCEL_PATH) -> dict:
                   "eta": r["eta"],
                   "actual_arrival": r.get("actual_arrival"),
                   "status": r["status"],
-                  "error_margin": r.get("error_margin")}
+                  "error_margin": r.get("error_margin"),
+                  "actual_departure": r.get("actual_departure")}
                  for r in _rows(wb[SHEET_STOPS])]
     finally:
         wb.close()

@@ -12,7 +12,7 @@ from .config import (MAX_CORRECTIONS, PLATE_PATTERNS, TEMP_PATTERNS,
                     MATCH_MAX_COST, MATCH_MARGIN, MAX_INDELS, MIN_TEXT_LENGTH, MIN_EXACT_SHARE)
 
 
-def _glyph(ch):
+def _glyph(ch): #deseneaza caracterul intr-o matrice 32x32, il centerizeaza si aplica Gaussian blur
     img = np.zeros((60, 40), np.uint8)
     (w, h), _ = cv2.getTextSize(ch, cv2.FONT_HERSHEY_DUPLEX, 1.6, 4)
     cv2.putText(img, ch, ((40 - w) // 2, (60 + h) // 2), cv2.FONT_HERSHEY_DUPLEX, 1.6, 255, 4)
@@ -29,7 +29,7 @@ def _glyph(ch):
 
 _LETTERS, _DIGITS = string.ascii_uppercase, string.digits
 _GLYPHS = {ch: _glyph(ch) for ch in _LETTERS + _DIGITS}
-_SIMILARITY = {(a, b): float((_GLYPHS[a] * _GLYPHS[b]).mean()) for a in _GLYPHS for b in _GLYPHS}
+_SIMILARITY = {(a, b): float((_GLYPHS[a] * _GLYPHS[b]).mean()) for a in _GLYPHS for b in _GLYPHS} #similaritatea dintre caractere, 1.0 pentru identice, 0.0 pentru complet diferite
 
 
 def similarity(a: str, b: str) -> float:
@@ -59,13 +59,13 @@ def normalize(text: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", text.upper())
 
 
-def strip_ro_prefix(text: str) -> str:
+def strip_ro_prefix(text: str) -> str: #scoate RO
     if text.startswith("RO") and len(text) >= 8:
         return text[2:]
     return text
 
 
-def text_variants(raw: str) -> list:
+def text_variants(raw: str) -> list: #cateva variante de text pentru o citire, cu cate caractere eliminate de la inceput si sfarsit
     t = strip_ro_prefix(normalize(raw))
     out = [(t, 0)]
     if len(t) > 6:
@@ -75,7 +75,7 @@ def text_variants(raw: str) -> list:
     return out
 
 
-def fit_to_pattern(text: str, pattern: str):
+def fit_to_pattern(text: str, pattern: str): #incadrarea textului in patternul de tip LLDDLLL, LDDLLL, LDDDLLL, returneaza None daca nu se potriveste
     if len(text) != len(pattern):
         return None
     result = []
@@ -100,7 +100,7 @@ def fit_to_pattern(text: str, pattern: str):
     return "".join(result), corrections
 
 
-def check_rules(plate: str, pattern: str) -> bool:
+def check_rules(plate: str, pattern: str) -> bool: #verifica regulile pt plate
     county_len = len(pattern) - len(pattern.lstrip("L"))
     digits_len = pattern.count("D")
     county = plate[:county_len]
@@ -123,7 +123,7 @@ def check_rules(plate: str, pattern: str) -> bool:
     return True
 
 
-def validate(raw: str, confidence: float = 1.0, bbox=None, variant: str = ""):
+def validate(raw: str, confidence: float = 1.0, bbox=None, variant: str = ""): #cea mai buna interpretare valida a plate-ului, din cat mai putine corectii, caractere taiate
     candidates = []
     for text, trimmed in text_variants(raw):
         for pattern in PLATE_PATTERNS + TEMP_PATTERNS:
@@ -131,7 +131,7 @@ def validate(raw: str, confidence: float = 1.0, bbox=None, variant: str = ""):
             if fitted is None:
                 continue
             plate, corrections = fitted
-            if pattern in TEMP_PATTERNS and corrections:
+            if pattern in TEMP_PATTERNS and corrections: # daca e numar provizoriu, nu acceptam corectii
                 continue
             if check_rules(plate, pattern):
                 candidates.append((corrections, trimmed, plate))
@@ -152,24 +152,24 @@ EXACT, FUZZY, AMBIGUU, NECUNOSCUT = "EXACT", "FUZZY", "AMBIGUU", "NECUNOSCUT"
 class MatchResult:
     kind: str
     plate: str | None
-    distance: int
-    alternatives: list
+    distance: int       #costul potrivirii -1 daca nu s-a putut potrivi
+    alternatives: list  #plate alternative cand rezultatul e ambiguu
 
 
-def plate_distance(a: str, b: str) -> float:
+def plate_distance(a: str, b: str) -> float: #costul potrivirii a doua plate-uri, cu corectii si caractere eliminate de la inceput si sfarsit
     inf = float("inf")
     levels = MAX_INDELS + 1
     prev = [[inf] * levels for _ in range(len(b) + 1)]
     prev[0][0] = 0.0
     for j in range(1, len(b) + 1):
         if j < levels:
-            prev[j][j] = j * INDEL_COST
+            prev[j][j] = j * INDEL_COST 
     for i, ca in enumerate(a, 1):
         cur = [[inf] * levels for _ in range(len(b) + 1)]
         if i < levels:
             cur[0][i] = i * INDEL_COST
         for j, cb in enumerate(b, 1):
-            sub = SIMILARITY_COST * max(0.0, 1.0 - similarity(ca, cb))
+            sub = SIMILARITY_COST * max(0.0, 1.0 - similarity(ca, cb)) #costul substitutiei, 0 daca sunt identice, 1 daca sunt complet diferite
             for k in range(levels):
                 best = prev[j - 1][k] + sub
                 if k:
@@ -179,7 +179,7 @@ def plate_distance(a: str, b: str) -> float:
     return min(prev[-1])
 
 
-def _common(a: str, b: str) -> int:
+def _common(a: str, b: str) -> int: #numarul de caractere comune dintre doua stringuri
     prev = [0] * (len(b) + 1)
     for ca in a:
         cur = [0]
@@ -189,7 +189,7 @@ def _common(a: str, b: str) -> int:
     return prev[-1]
 
 
-def match(text: str, known_plates) -> MatchResult:
+def match(text: str, known_plates) -> MatchResult: #return cea mai buna potrivire a textului cu plate-urile cunoscute, returneaza exact, fuzzy, ambiguu sau necunoscut
     known = set(known_plates)
     if text in known:
         return MatchResult(EXACT, text, 0, [])
@@ -200,12 +200,12 @@ def match(text: str, known_plates) -> MatchResult:
     close = [k for d, k in scored if d - best_cost < MATCH_MARGIN]
     if len(close) > 1:
         return MatchResult(AMBIGUU, None, best_cost, close)
-    if _common(text, scored[0][1]) < MIN_EXACT_SHARE * len(scored[0][1]):
+    if _common(text, scored[0][1]) < MIN_EXACT_SHARE * len(scored[0][1]): #un cost mic nu inseamna neaparat o potrivire buna daca caracterele comune sunt putine
         return MatchResult(NECUNOSCUT, None, -1, [])
     return MatchResult(FUZZY, scored[0][1], best_cost, [])
 
 
-def consensus(texts: list):
+def consensus(texts: list): #returneaza cea mai buna citire a unui set de citiri, cu cat mai putine corectii si caractere eliminate de la inceput si sfarsit
     by_len = {}
     for text, conf in texts:
         t = strip_ro_prefix(normalize(text))
@@ -226,7 +226,7 @@ def consensus(texts: list):
         exact = r is not None and len(r.plate) == len(voted)
         options.append((exact, r is not None, len(group), conf, voted))
 
-    options = [o for o in options if o[0] or o[2] >= 2]
+    options = [o for o in options if o[0] or o[2] >= 2] # o singura citire nu e suficienta pentru a fi considerata o citire corecta, decat daca e exacta
     if not options:
         return None
     _, _, _, conf, voted = max(options)
@@ -254,7 +254,7 @@ class Found:
         return self.support >= MIN_SUPPORT
 
 
-def read_all(candidates) -> dict:
+def read_all(candidates) -> dict: #rezultatul nu se numara ca citire independenta
     groups = {}
     for c in candidates:
         r = validate(c.text, c.confidence, c.bbox, c.variant)
@@ -267,14 +267,14 @@ def _support(readings) -> int:
     return len({r.variant for r in readings if not r.variant.endswith("consens")})
 
 
-def find_known(candidates, known_plates):
+def find_known(candidates, known_plates): # potriveste citirile cu plate-urile cunoscute, returneaza lista de potriviri si lista de plate ambigue
     known = set(known_plates)
     found = {}
     ambiguous = set()
 
     for c in candidates:
         r = validate(c.text, c.confidence, c.bbox, c.variant)
-        texts = ([r.plate] if r else []) + [t for t, _ in text_variants(c.text) if len(t) >= MIN_TEXT_LENGTH]
+        texts = ([r.plate] if r else []) + [t for t, _ in text_variants(c.text) if len(t) >= MIN_TEXT_LENGTH] # se incearca atat placuta valida cat si textul brut
         results = [match(t, known) for t in dict.fromkeys(texts)]
         hits = [m for m in results if m.kind in (EXACT, FUZZY)]
         if hits:
@@ -284,7 +284,7 @@ def find_known(candidates, known_plates):
                 f.kind = EXACT
             f.cost = min(f.cost, m.distance)
             f.readings.append(r if r and r.plate == m.plate else
-                              PlateReading(m.plate, c.text, 0, c.confidence, c.bbox, c.variant))
+                              PlateReading(m.plate, c.text, 0, c.confidence, c.bbox, c.variant)) # daca potrivirea vine din text brut, citirea se salveaza cu plate din Excel
         else:
             for m in results:
                 if m.kind == AMBIGUU:
